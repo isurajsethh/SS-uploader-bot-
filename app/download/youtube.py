@@ -12,7 +12,7 @@ async def download_youtube(
     download_dir: Path,
     progress_cb: ProgressCallback | None = None,
 ) -> Path:
-    """Download YouTube video via yt-dlp with progress hooks, resume, and retry."""
+    """Download YouTube video via yt-dlp with android/web player fallback and progress hooks."""
     log = get_logger("ss_uploader.youtube", job_id=asset.id)
     stem = sanitize_filename(f"{asset.seq_no:03d}_{asset.title}", max_len=85)
     out_template = str(download_dir / f"{stem}.%(ext)s")
@@ -20,6 +20,8 @@ async def download_youtube(
 
     cmd = [
         "yt-dlp",
+        "--extractor-args", "youtube:player_client=android,web",
+        "--user-agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 13) gzip",
         "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
         "--merge-output-format", "mp4",
         "--continue",

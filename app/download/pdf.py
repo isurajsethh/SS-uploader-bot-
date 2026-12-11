@@ -13,6 +13,10 @@ from app.utils.log import get_logger
 from app.utils.sanitize import unique_path
 
 
+class RateLimitedError(Exception):
+    """Raised when server returns HTTP 429 Too Many Requests."""
+
+
 async def _qpdf_decrypt_and_verify(src: Path, dst: Path) -> bool:
     proc = await asyncio.create_subprocess_exec(
         "qpdf", "--decrypt", str(src), str(dst),
@@ -37,6 +41,12 @@ async def _stream_to_file(
         async with client.stream("GET", url, headers=headers) as resp:
             if resp.status_code == 416 and existing > 0:
                 return
+            if resp.status_code == 429:
+                retry_after = resp.headers.get("retry-after", "10").strip()
+                wait_sec = float(retry_after) if retry_after.isdigit() else 10.0
+                await asyncio.sleep(min(wait_sec, 30.0))
+                raise RateLimitedError("429 Too Many Requests on PDF endpoint")
+
             ct = resp.headers.get("content-type", "")
             if resp.status_code in (401, 403):
                 body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
@@ -80,7 +90,7 @@ async def download_pdf(
     timeout: float = 30.0,
     progress_cb: ProgressCallback | None = None,
 ) -> Path:
-    """Download PDF with full query string, Range resume, qpdf decrypt, and 1 corrupt re-download."""
+    """Download PDF with full query string, Range resume, 429 cooldown, and qpdf verify."""
     log = get_logger("ss_uploader.pdf", job_id=asset.id)
     raw_pdf = unique_path(download_dir, f"raw_{asset.seq_no:03d}_{asset.title}", ".pdf")
     clean_pdf = unique_path(download_dir, f"{asset.seq_no:03d}_{asset.title}", ".pdf")
