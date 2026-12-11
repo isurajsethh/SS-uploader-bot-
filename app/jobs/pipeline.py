@@ -9,7 +9,6 @@ from app.download.base import DownloadProgress, L1OnlyDrmError, TokenExpiredErro
 from app.download.hls import download_hls
 from app.download.image import download_image
 from app.download.pdf import download_pdf
-from app.download.youtube import download_youtube
 from app.models import Asset, AssetState, AssetType
 from app.upload.tg import TelegramUploader
 from app.utils.log import get_logger
@@ -46,7 +45,7 @@ class PipelineManager:
         self.uploader = uploader
         self.live = LiveStatusState()
         self._dl_queue: asyncio.Queue[Asset] = asyncio.Queue()
-        self._up_queue: asyncio.Queue[tuple[Asset, Path]] = asyncio.Queue()
+        self._up_queue: asyncio.Queue[tuple[Asset, Path | None]] = asyncio.Queue()
         self._enqueued_ids: set[str] = set()
         self._running = False
         self._tasks: list[asyncio.Task[None]] = []
@@ -89,7 +88,8 @@ class PipelineManager:
         while not self._up_queue.empty():
             try:
                 _, p = self._up_queue.get_nowait()
-                p.unlink(missing_ok=True)
+                if p is not None:
+                    p.unlink(missing_ok=True)
                 self._up_queue.task_done()
             except Exception:
                 break
@@ -150,6 +150,15 @@ class PipelineManager:
                 asset = await self._dl_queue.get()
                 while await self._is_paused():
                     await asyncio.sleep(2.0)
+
+                if asset.type == AssetType.YOUTUBE.value:
+                    self.live.dl_title = f"{asset.seq_no:03d}_{asset.title} (YT Thumbnail)"
+                    self.live.dl_done_bytes = 0
+                    self.live.dl_total_bytes = 0
+                    self.live.dl_speed = 0.0
+                    self.live.dl_eta = 0.0
+                    await self._up_queue.put((asset, None))
+                    continue
 
                 while not self._has_enough_disk():
                     self._log.warning("Low free disk on Render; waiting for upload cleanup")
@@ -216,8 +225,6 @@ class PipelineManager:
                     self._dl_queue.task_done()
 
     async def _dispatch_download(self, asset: Asset) -> Path:
-        if asset.type == AssetType.YOUTUBE.value:
-            return await download_youtube(asset, self.settings.download_dir, progress_cb=self._on_dl_progress)
         if asset.type == AssetType.HLS.value:
             return await download_hls(
                 asset,
@@ -261,13 +268,22 @@ class PipelineManager:
                 footer = await self.db.get_setting("footer", self.settings.default_footer) or self.settings.default_footer
 
                 await self.db.update_asset(asset.id, state=AssetState.UPLOADING.value)
-                msg_id = await self.uploader.upload_asset(
-                    asset=asset,
-                    file_path=file_path,
-                    channel_id=channel_id,
-                    footer=footer,
-                    progress_cb=self._on_up_progress,
-                )
+                if asset.type == AssetType.YOUTUBE.value and file_path is None:
+                    msg_id = await self.uploader.upload_youtube_card(
+                        asset=asset,
+                        channel_id=channel_id,
+                        footer=footer,
+                        progress_cb=self._on_up_progress,
+                    )
+                else:
+                    assert file_path is not None
+                    msg_id = await self.uploader.upload_asset(
+                        asset=asset,
+                        file_path=file_path,
+                        channel_id=channel_id,
+                        footer=footer,
+                        progress_cb=self._on_up_progress,
+                    )
                 await self.db.update_asset(
                     asset.id,
                     state=AssetState.DONE.value,

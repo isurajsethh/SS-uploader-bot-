@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
+import re
 import time
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from pyrogram import Client
 from pyrogram.errors import FloodWait
 from app.models import Asset, AssetType
@@ -12,6 +13,23 @@ from app.utils.log import get_logger
 
 BOT_API_LIMIT_BYTES = 49 * 1024 * 1024  # 49 MB safe threshold
 UploadProgressCallback = Callable[[Asset, int, int, float, float | None], None]
+YT_ID_RE = re.compile(r"(?:youtu\.be/|v=|/embed/|/shorts/)([A-Za-z0-9_-]{11})")
+
+
+def extract_youtube_id(url: str) -> str | None:
+    match = YT_ID_RE.search((url or "").strip())
+    return match.group(1) if match else None
+
+
+def build_youtube_thumbnails(url: str) -> list[str]:
+    vid = extract_youtube_id(url)
+    if not vid:
+        return []
+    return [
+        f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+        f"https://img.youtube.com/vi/{vid}/0.jpg",
+    ]
 
 
 class TelegramUploader:
@@ -52,6 +70,47 @@ class TelegramUploader:
                 pass
             self._pyro = None
 
+    async def upload_youtube_card(
+        self,
+        asset: Asset,
+        channel_id: int,
+        footer: str,
+        progress_cb: UploadProgressCallback | None = None,
+    ) -> int:
+        caption = asset.format_caption(footer=footer, max_len=1024)
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="▶️ Play", url=asset.url.strip())]
+            ]
+        )
+        thumb_urls = build_youtube_thumbnails(asset.url)
+        candidates = thumb_urls or [asset.url.strip()]
+
+        if progress_cb:
+            progress_cb(asset, 0, 100 * 1024, 0.0, None)
+
+        last_err: Exception | None = None
+        for photo_url in candidates:
+            while True:
+                try:
+                    msg = await self.bot.send_photo(
+                        chat_id=channel_id,
+                        photo=photo_url,
+                        caption=caption,
+                        reply_markup=keyboard,
+                    )
+                    if progress_cb:
+                        progress_cb(asset, 100 * 1024, 100 * 1024, 100 * 1024, 0.0)
+                    return msg.message_id
+                except TelegramRetryAfter as exc:
+                    self._log.warning(f"Bot API FloodWait on YT card: sleeping {exc.retry_after}s")
+                    await asyncio.sleep(float(exc.retry_after) + 1.0)
+                except Exception as exc:
+                    last_err = exc
+                    break
+
+        raise RuntimeError(f"Failed to send YouTube thumbnail card: {last_err}")
+
     async def upload_asset(
         self,
         asset: Asset,
@@ -65,7 +124,7 @@ class TelegramUploader:
 
         size_bytes = file_path.stat().st_size
         caption = asset.format_caption(footer=footer, max_len=1024)
-        is_video = asset.type in (AssetType.YOUTUBE.value, AssetType.HLS.value) and file_path.suffix.lower() == ".mp4"
+        is_video = asset.type == AssetType.HLS.value and file_path.suffix.lower() == ".mp4"
 
         if size_bytes >= BOT_API_LIMIT_BYTES:
             if self._pyro is None:
