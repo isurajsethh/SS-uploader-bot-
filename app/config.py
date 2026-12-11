@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     bot_token: str = Field(default="")
     owner_id: int = Field(default=0)
-    admin_user_ids: list[int] = Field(default_factory=list)
+    admin_user_ids: str | list[int] = Field(default="")
     target_channel_id: int | None = Field(default=None)
 
     api_id: int = Field(default=0)
