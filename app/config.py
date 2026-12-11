@@ -78,8 +78,10 @@ class Settings(BaseSettings):
             return value if value != 0 else None
         if isinstance(value, str):
             cleaned = "".join(ch for ch in value.strip() if ch.isdigit() or ch == "-")
-            if cleaned and cleaned != "-" and int(cleaned) != 0:
-                return int(cleaned)
+            if not cleaned or cleaned == "-":
+                return None
+            val = int(cleaned)
+            return val if val != 0 else None
         return None
 
     @field_validator("admin_user_ids", mode="before")
