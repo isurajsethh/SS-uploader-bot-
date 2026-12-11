@@ -1,8 +1,10 @@
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
+from typing import Annotated
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -16,7 +18,7 @@ class Settings(BaseSettings):
 
     bot_token: str = Field(..., min_length=10)
     owner_id: int = Field(...)
-    admin_user_ids: list[int] = Field(default_factory=list)
+    admin_user_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
     target_channel_id: int | None = Field(default=None)
 
     api_id: int = Field(default=0)
@@ -52,12 +54,33 @@ class Settings(BaseSettings):
     @field_validator("admin_user_ids", mode="before")
     @classmethod
     def parse_admin_ids(cls, value: object) -> list[int]:
+        if value is None:
+            return []
         if isinstance(value, list):
-            return [int(v) for v in value]
+            result: list[int] = []
+            for item in value:
+                result.extend(cls.parse_admin_ids(item))
+            return result
         if isinstance(value, int):
             return [value]
-        if isinstance(value, str):
-            return [int(p.strip()) for p in value.split(",") if p.strip()]
+        if isinstance(valueition := value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return cls.parse_admin_ids(parsed)
+                except Exception:
+                    pass
+            cleaned = raw.strip("[]\"'")
+            ids: list[int] = []
+            for part in cleaned.split(","):
+                token = part.strip().strip("\"'")
+                if token.lstrip("-").isdigit():
+                    ids.append(int(token))
+            return ids
         return []
 
     @field_validator("port", mode="before")
